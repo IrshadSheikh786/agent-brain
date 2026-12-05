@@ -19,6 +19,9 @@ from typing import Any
 
 SCHEMA_VERSION = "agent_brain_long_term_memory_v1"
 VALID_STATUSES = {"active", "uncertain", "superseded", "rejected", "archived"}
+# "superseded" is only reachable through the supersede command, which also
+# records invalid_at and superseded_by.
+SETTABLE_STATUSES = VALID_STATUSES - {"superseded"}
 
 
 def now_iso() -> str:
@@ -117,6 +120,8 @@ def rebuild_index(root: Path) -> dict[str, Any]:
             memory_id = payload["memory_id"]
             if memory_id in memories:
                 memories[memory_id]["status"] = payload["status"]
+                memories[memory_id]["status_changed_at"] = payload.get("at")
+                memories[memory_id]["status_reason"] = payload.get("reason")
     index = {
         "schema_version": SCHEMA_VERSION,
         "event_count": len(events),
@@ -168,6 +173,37 @@ def command_supersede(args: argparse.Namespace) -> dict[str, Any]:
         {
             "old_memory_id": args.old_memory_id,
             "new_memory_id": args.new_memory_id,
+            "at": now_iso(),
+        },
+    )
+
+
+def command_set_status(args: argparse.Namespace) -> dict[str, Any]:
+    if args.status not in SETTABLE_STATUSES:
+        raise ValueError(
+            "status must be one of " + ", ".join(sorted(SETTABLE_STATUSES))
+            + "; use supersede to mark a memory superseded"
+        )
+    reason = (args.reason or "").strip()
+    if not reason:
+        raise ValueError("a non-empty reason is required")
+    root = Path(args.root)
+    index = rebuild_index(root)
+    memory = index["memories"].get(args.memory_id)
+    if memory is None:
+        raise ValueError("memory does not exist")
+    if memory["status"] == "superseded":
+        raise ValueError("superseded memories cannot change status")
+    if memory["status"] == args.status:
+        raise ValueError(f"memory is already {args.status}")
+    return append_event(
+        root,
+        "MEMORY_STATUS_CHANGED",
+        {
+            "memory_id": args.memory_id,
+            "previous_status": memory["status"],
+            "status": args.status,
+            "reason": reason,
             "at": now_iso(),
         },
     )
@@ -232,6 +268,14 @@ def build_parser() -> argparse.ArgumentParser:
     supersede.add_argument("--old-memory-id", required=True)
     supersede.add_argument("--new-memory-id", required=True)
     supersede.set_defaults(handler=command_supersede)
+
+    set_status = sub.add_parser("set-status")
+    set_status.add_argument("--memory-id", required=True)
+    set_status.add_argument(
+        "--status", choices=sorted(SETTABLE_STATUSES), required=True
+    )
+    set_status.add_argument("--reason", required=True)
+    set_status.set_defaults(handler=command_set_status)
 
     query = sub.add_parser("query")
     query.add_argument("--text", required=True)
