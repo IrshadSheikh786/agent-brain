@@ -227,6 +227,78 @@ def command_query(args: argparse.Namespace) -> dict[str, Any]:
     return {"count": len(rows[: args.limit]), "memories": rows[: args.limit]}
 
 
+def _lineage_row(memory: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "memory_id": memory["memory_id"],
+        "status": memory["status"],
+        "content": memory.get("content", ""),
+        "created_at": memory.get("created_at"),
+        "invalid_at": memory.get("invalid_at"),
+        "superseded_by": memory.get("superseded_by"),
+    }
+
+
+def command_lineage(args: argparse.Namespace) -> dict[str, Any]:
+    """Walk supersede links in both directions from one memory.
+
+    Read-only: it reports the chain, it never repairs it. supersede does not
+    forbid cycles, so every walk is bounded by a visited set and a cycle is
+    reported instead of looping.
+    """
+    index = rebuild_index(Path(args.root))
+    memories = index["memories"]
+    if args.memory_id not in memories:
+        raise ValueError("memory does not exist")
+
+    cycle_detected = False
+
+    # Forward: follow superseded_by to the memory that currently holds.
+    successors: list[dict[str, Any]] = []
+    seen = {args.memory_id}
+    current_id = args.memory_id
+    while True:
+        next_id = memories[current_id].get("superseded_by")
+        if next_id is None or next_id not in memories:
+            break
+        if next_id in seen:
+            cycle_detected = True
+            break
+        seen.add(next_id)
+        successors.append(_lineage_row(memories[next_id]))
+        current_id = next_id
+
+    # Backward: several older memories may have been superseded into one,
+    # so predecessors form a tree. Collect it breadth-first.
+    superseded_into: dict[str, list[str]] = {}
+    for memory_id, memory in memories.items():
+        target = memory.get("superseded_by")
+        if target is not None:
+            superseded_into.setdefault(target, []).append(memory_id)
+    predecessors: list[dict[str, Any]] = []
+    seen_back = {args.memory_id}
+    frontier = [args.memory_id]
+    while frontier:
+        next_frontier = []
+        for memory_id in frontier:
+            for older_id in superseded_into.get(memory_id, []):
+                if older_id in seen_back:
+                    cycle_detected = True
+                    continue
+                seen_back.add(older_id)
+                predecessors.append(_lineage_row(memories[older_id]))
+                next_frontier.append(older_id)
+        frontier = next_frontier
+    predecessors.sort(key=lambda row: (row["created_at"] or "", row["memory_id"]))
+
+    return {
+        "memory": _lineage_row(memories[args.memory_id]),
+        "predecessors": predecessors,
+        "successors": successors,
+        "current_memory_id": None if cycle_detected else current_id,
+        "cycle_detected": cycle_detected,
+    }
+
+
 def command_verify(args: argparse.Namespace) -> dict[str, Any]:
     root = Path(args.root)
     events = read_events(root)
@@ -281,6 +353,10 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument("--text", required=True)
     query.add_argument("--limit", type=int, default=20)
     query.set_defaults(handler=command_query)
+
+    lineage = sub.add_parser("lineage")
+    lineage.add_argument("--memory-id", required=True)
+    lineage.set_defaults(handler=command_lineage)
 
     verify = sub.add_parser("verify")
     verify.set_defaults(handler=command_verify)

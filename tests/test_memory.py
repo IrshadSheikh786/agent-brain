@@ -11,6 +11,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agent_brain.long_term_memory import (
     command_add,
+    command_lineage,
     command_query,
     command_set_status,
     command_supersede,
@@ -148,6 +149,70 @@ class MemoryTest(unittest.TestCase):
             self.assertEqual(
                 command_verify(argparse.Namespace(root=str(root)))["event_count"], 3
             )
+
+    def _supersede(self, root: Path, old: str, new: str) -> None:
+        command_supersede(
+            argparse.Namespace(root=str(root), old_memory_id=old, new_memory_id=new)
+        )
+
+    def _lineage(self, root: Path, memory_id: str) -> dict:
+        return command_lineage(
+            argparse.Namespace(root=str(root), memory_id=memory_id)
+        )
+
+    def test_lineage_walks_both_directions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for memory_id in ("m-a", "m-b", "m-c", "m-d", "m-x"):
+                self._add(root, memory_id)
+            # m-a -> m-c, m-b -> m-c (merge), m-c -> m-d
+            self._supersede(root, "m-a", "m-c")
+            self._supersede(root, "m-b", "m-c")
+            self._supersede(root, "m-c", "m-d")
+
+            middle = self._lineage(root, "m-c")
+            self.assertEqual(
+                [row["memory_id"] for row in middle["predecessors"]], ["m-a", "m-b"]
+            )
+            self.assertEqual(
+                [row["memory_id"] for row in middle["successors"]], ["m-d"]
+            )
+            self.assertEqual(middle["current_memory_id"], "m-d")
+            self.assertFalse(middle["cycle_detected"])
+
+            oldest = self._lineage(root, "m-a")
+            self.assertEqual(
+                [row["memory_id"] for row in oldest["successors"]], ["m-c", "m-d"]
+            )
+            self.assertEqual(oldest["current_memory_id"], "m-d")
+
+            head = self._lineage(root, "m-d")
+            self.assertEqual(len(head["predecessors"]), 3)
+            self.assertEqual(head["successors"], [])
+            self.assertEqual(head["current_memory_id"], "m-d")
+
+            alone = self._lineage(root, "m-x")
+            self.assertEqual(alone["predecessors"], [])
+            self.assertEqual(alone["successors"], [])
+            self.assertEqual(alone["current_memory_id"], "m-x")
+
+            with self.assertRaisesRegex(ValueError, "does not exist"):
+                self._lineage(root, "missing")
+
+    def test_lineage_reports_cycles_instead_of_looping(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._add(root, "m-1")
+            self._add(root, "m-2")
+            self._supersede(root, "m-1", "m-2")
+            self._supersede(root, "m-2", "m-1")
+            result = self._lineage(root, "m-1")
+            self.assertTrue(result["cycle_detected"])
+            self.assertIsNone(result["current_memory_id"])
+
+            self._add(root, "m-self")
+            self._supersede(root, "m-self", "m-self")
+            self.assertTrue(self._lineage(root, "m-self")["cycle_detected"])
 
 
 if __name__ == "__main__":
