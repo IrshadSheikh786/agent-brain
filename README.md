@@ -248,6 +248,19 @@ python src/agent_brain/long_term_memory.py --root .demo-memory query `
   --text "interface contract"
 ```
 
+### Usage example
+
+`lineage` walks supersede links from one memory and prints JSON with
+`memory`, `predecessors`, `successors`, `current_memory_id`, and
+`cycle_detected`. `--root` goes before the subcommand:
+
+```powershell
+python src/agent_brain/long_term_memory.py --root .demo-memory lineage `
+  --memory-id memory-001
+```
+
+An unknown ID prints `"status": "REJECTED"` and exits with code 2.
+
 ## Repository layout
 
 ```text
